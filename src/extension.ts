@@ -98,12 +98,16 @@ export async function activate(context: ExtensionContext) {
 	const cancelIndexingCmdDisposable = commands.registerCommand(CANCEL_INDEXING_CMD_NAME, cancelIndexing);
 	const enterKeyCmdDisposable = commands.registerCommand(ENTER_KEY_CMD_NAME, () => enterLicenceKey(context));
     const shortOpenEchoAutoCloseDisposable = registerShortOpenEchoAutoClose(context);
+    // The server does not index folders added after it starts, so restart it to index the current folders.
+    // Clients such as the VS Code Agents window replace the workspace folders when switching between sessions.
+    const workspaceFoldersChangeDisposable = workspace.onDidChangeWorkspaceFolders(() => restartLanguageClient(context, false));
 
 	//push disposables
 	context.subscriptions.push(
 		indexWorkspaceCmdDisposable,
 		cancelIndexingCmdDisposable,
 		enterKeyCmdDisposable,
+		workspaceFoldersChangeDisposable,
 		middleware,
         ...shortOpenEchoAutoCloseDisposable
 	);  
@@ -291,15 +295,28 @@ export function deactivate() {
 }
 
 function indexWorkspace() {
-	if(!languageClient) {
-		return;
-	}
-	languageClient.stop().then(_ => {
-		languageClient = createClient(extensionContext, middleware, true);
-		languageClient.start().then(() => {
-            showStartMessage(extensionContext);
-        });
+	return restartLanguageClient(extensionContext, true);
+}
+
+let languageClientRestart: Promise<void> = Promise.resolve();
+
+/**
+ * Restarts the language server. Restarts run one at a time so that overlapping requests
+ * never stop or start the same client concurrently.
+ */
+function restartLanguageClient(context: ExtensionContext, clearCache: boolean): Promise<void> {
+	languageClientRestart = languageClientRestart.then(async () => {
+		if (!languageClient) {
+			return;
+		}
+		await languageClient.stop();
+		languageClient = createClient(context, middleware, clearCache);
+		await languageClient.start();
+		showStartMessage(context);
+	}).catch(e => {
+		console.log(e);
 	});
+	return languageClientRestart;
 }
 
 function cancelIndexing() {
@@ -339,13 +356,7 @@ function enterLicenceKey(context:ExtensionContext) {
             }
             
             //restart
-            if(languageClient) {
-                await languageClient.stop();
-                languageClient = createClient(context, middleware, true);
-                languageClient.start().then(() => {
-                    showStartMessage(context);
-                });
-            }
+            await restartLanguageClient(context, true);
 		}
 	});
 }
